@@ -952,6 +952,7 @@
     authRole = res.role;
     authDriverName = res.driverName || '';
     authToken = res.token;
+    lastDataSig = '';
     isLoggedIn = true;
     localStorage.setItem('klg_auth_role', authRole);
     localStorage.setItem('klg_auth_token', authToken);
@@ -1038,6 +1039,7 @@
     authDriverName = '';
     selectedSite = '';
     authToken = '';
+    lastDataSig = '';
     localStorage.removeItem('klg_auth_role');
     localStorage.removeItem('klg_auth_driver');
     localStorage.removeItem('klg_auth_token');
@@ -1518,6 +1520,7 @@
   }
 
   let isLoadingData = false;
+  let lastDataSig = '';
   function loadData(manual, isRetry){
     if(!isLoggedIn) return; // jangan tarik data sebelum login
     if(isLoadingData && !manual) return; // hindari request numpuk/tabrakan
@@ -1548,18 +1551,26 @@
         STATE.driver = normalizeDriverList(STATE.driver);
         STATE.pic = normalizePicList(STATE.pic);
         if(STATE.sites && STATE.sites.length) populateSiteDropdown(STATE.sites);
-        renderAll();
-        applyDeepLink();
-        // Kalau sedang membuka hasil Cek Status, refresh juga tampilannya
-        // dengan data terbaru (penting untuk trip self-drive yang statusnya
-        // di-update requester sendiri lewat halaman ini).
-        if(lastCekStatusRequest){
-          const updated = (STATE.requests||[]).find(x=>x['Ticket ID']===lastCekStatusRequest['Ticket ID']);
-          if(updated){
-            lastCekStatusRequest = updated;
-            if(currentView === 'status') renderCekStatusResult();
+        // Render ulang HANYA kalau data dari server berubah. Tanpa ini, tiap polling
+        // (8 detik) membangun ulang seluruh halaman dan menghapus apa yang sedang
+        // diisi user (pilihan armada, nama driver, KM, dsb).
+        const sig = JSON.stringify([data.requests, data.armada, data.driver, data.pic]);
+        const changed = (sig !== lastDataSig);
+        lastDataSig = sig;
+        if(changed){
+          renderAll();
+          // Kalau sedang membuka hasil Cek Status, refresh juga tampilannya
+          // dengan data terbaru (penting untuk trip self-drive yang statusnya
+          // di-update requester sendiri lewat halaman ini).
+          if(lastCekStatusRequest){
+            const updated = (STATE.requests||[]).find(x=>x['Ticket ID']===lastCekStatusRequest['Ticket ID']);
+            if(updated){
+              lastCekStatusRequest = updated;
+              if(currentView === 'status') renderCekStatusResult();
+            }
           }
         }
+        applyDeepLink();
         isLoadingData = false;
         if(btn){ btn.disabled = false; btn.innerHTML = '🔄 Refresh'; }
         if(statusEl){ statusEl.textContent = 'Update terakhir: ' + new Date().toLocaleTimeString('id-ID',{hour:'2-digit',minute:'2-digit',second:'2-digit'}); }
@@ -1754,9 +1765,44 @@
     }).join('');
   }
 
+  /** Simpan isian form assign (pilihan armada + nama driver + fokus kursor) sebelum
+   *  papan dirender ulang, lalu pulihkan sesudahnya. Dipakai saat data berubah
+   *  (mis. ada request baru) ketika PIC sedang mengisi form. */
+  function captureAssignInputs(){
+    const snap = { vals: {}, focus: null };
+    document.querySelectorAll('[id^="assign-armada-"],[id^="assign-driver-"]').forEach(function(el){ snap.vals[el.id] = (el.type === 'checkbox') ? el.checked : el.value; });
+    const act = document.activeElement;
+    if(act && act.id && Object.prototype.hasOwnProperty.call(snap.vals, act.id)){
+      snap.focus = { id: act.id, s: act.selectionStart, e: act.selectionEnd };
+    }
+    return snap;
+  }
+  function restoreAssignInputs(snap){
+    Object.keys(snap.vals).forEach(function(id){
+      const el = document.getElementById(id), v = snap.vals[id];
+      if(!el) return;
+      if(el.type === 'checkbox'){ el.checked = !!v; return; }
+      if(v === '') return;
+      // armada yang sudah tidak tersedia (dipakai PIC lain) tidak ikut dipilih
+      if(el.tagName === 'SELECT' && !Array.prototype.some.call(el.options, function(o){ return o.value === v; })) return;
+      el.value = v;
+    });
+    document.querySelectorAll('input[id^="assign-driver-"][list]').forEach(function(inp){
+      onAssignDriverInput(inp.id.slice('assign-driver-'.length));
+    });
+    if(snap.focus){
+      const f = document.getElementById(snap.focus.id);
+      if(f){
+        f.focus();
+        try{ if(snap.focus.s != null && f.setSelectionRange) f.setSelectionRange(snap.focus.s, snap.focus.e); }catch(e){}
+      }
+    }
+  }
+
   function renderDispatchBoard(){
     const reqs = scoped(STATE.requests || []).slice().reverse();
     const el = document.getElementById('dispatch-board');
+    const assignSnap = captureAssignInputs();
     el.innerHTML = STATUS_ORDER.map(status=>{
       const items = reqs.filter(r=>r['Status']===status);
       const isOpen = openGroups[status];
@@ -1770,6 +1816,7 @@
         '</div>'+
       '</div>';
     }).join('');
+    restoreAssignInputs(assignSnap);
   }
 
   /** Kartu trip untuk sisi PIC/Admin: hanya Assign Armada (Menunggu),
@@ -1801,11 +1848,13 @@
             }).join('') : '<option value="">Tidak ada armada tersedia</option>')+
           '</select>'+
           (selfDrive ? '' :
-            '<input type="text" id="assign-driver-'+ticket+'" placeholder="Nama driver (harus persis sama dgn akun login driver)" list="'+driverListId+'">'+
+            '<input type="text" id="assign-driver-'+ticket+'" placeholder="Nama driver (pilih dari daftar atau ketik manual)" list="'+driverListId+'" autocomplete="off" oninput="onAssignDriverInput(\''+ticket+'\')">'+
             '<datalist id="'+driverListId+'">'+
               siteDrivers.map(dr=>'<option value="'+esc(dr['Nama Driver'])+'">').join('')+
             '</datalist>'+
-            '<p class="hint">Setelah dikonfirmasi, notifikasi WhatsApp ke requester akan otomatis terbuka (driver, kontak &amp; cost center).</p>'
+            '<input type="tel" inputmode="tel" id="assign-driver-hp-'+ticket+'" placeholder="No HP driver (terisi otomatis kalau ada di daftar)" oninput="this.dataset.auto=\'\'; updateAssignSaveVisibility(\''+ticket+'\')">'+
+            '<label id="assign-savewrap-'+ticket+'" class="hint" style="display:none;align-items:flex-start;gap:8px;cursor:pointer;"><input type="checkbox" id="assign-driver-save-'+ticket+'" checked style="width:auto;margin:2px 0 0;flex-shrink:0;"><span>Simpan driver ini ke daftar driver (supaya bisa login &amp; melihat tugasnya). Hilangkan centang kalau hanya sekali pakai.</span></label>'+
+            '<p class="hint">Setelah dikonfirmasi, WhatsApp ke requester dan driver dikirim otomatis (rute ikut dikirim ke driver). Kalau pengiriman otomatis tidak aktif, WhatsApp terbuka untuk dikirim manual.</p>'
           )+
           '<button onclick="confirmAssign(\''+ticket+'\')">Konfirmasi Assign</button>'+
         '</div>';
@@ -2270,7 +2319,8 @@
         'Update KM/Selesai bisa dilakukan lewat menu Cek Status pakai nomor tiket ini.';
     } else {
       const driverInfo = findDriverInfo(r['Driver'], r['Site']);
-      const driverPhone = driverInfo && hasValidPhone(driverInfo['No HP']) ? driverInfo['No HP'] : '';
+      const driverPhone = hasValidPhone(r['No HP Driver']) ? r['No HP Driver']
+        : (driverInfo && hasValidPhone(driverInfo['No HP']) ? driverInfo['No HP'] : '');
       driverLine = 'Driver      : '+(r['Driver']||'-') + (driverPhone ? '\nNo. HP Driver: '+driverPhone : '');
     }
     const statusLink = buildAppLink('status', ticket);
@@ -2294,19 +2344,24 @@
     const r = overrideRecord || (STATE.requests||[]).find(req=>req['Ticket ID']===ticket);
     if(!r || !r['Driver']) return;
     const driverInfo = findDriverInfo(r['Driver'], r['Site']);
-    if(!driverInfo || !hasValidPhone(driverInfo['No HP'])){
-      showToast('Nomor HP driver belum ada di data — WA ke driver tidak bisa dikirim otomatis', 'error');
+    const hpDriver = hasValidPhone(r['No HP Driver']) ? r['No HP Driver']
+      : ((driverInfo && hasValidPhone(driverInfo['No HP'])) ? driverInfo['No HP'] : '');
+    if(!hpDriver){
+      showToast('Nomor HP driver belum ada — isi kolom "No HP driver" saat assign supaya WA ke driver bisa dikirim', 'error', 7000, true);
       return;
     }
-    const startLink = buildAppLink('start', ticket);
+    const hasLogin = !!r['_login'] || DRIVER_ACCOUNTS.some(acc => sameName(acc.driverName, r['Driver']));
+    const startLink = hasLogin ? buildAppLink('start', ticket) : '';
+    const routeUrl = mapsDirectionsUrl(r);
     const msg = 'Halo '+r['Driver']+', ada tugas baru untukmu (tiket '+ticket+').\n\n'+
       'Mobil       : '+getArmadaLabel(r['Armada Assigned'])+'\n'+
       'Requester   : '+r['Nama']+' ('+(r['Kontak']||'-')+')\n'+
       'Jadwal      : '+r['Tanggal']+' jam '+r['Jam']+' (pulang '+(r['Jam Pulang']||'-')+')\n'+
       'Rute        : '+r['Lokasi Awal']+' → '+r['Tujuan']+'\n\n'+
+      (routeUrl ? 'Buka rute di Google Maps:\n'+routeUrl+'\n\n' : '')+
       (startLink ? 'Tap link ini untuk langsung submit "Mulai Tugas":\n'+startLink+'\n\n' : '')+
       'Terima kasih.';
-    const phoneDriver = normalizePhone(driverInfo['No HP']);
+    const phoneDriver = normalizePhone(hpDriver);
     window.open('https://wa.me/'+phoneDriver+'?text='+encodeURIComponent(msg), '_blank_driver');
   }
 
@@ -2314,6 +2369,37 @@
   function toggleGroup(status){
     openGroups[status] = !openGroups[status];
     renderDispatchBoard();
+  }
+  /** Saat nama driver diketik/dipilih: isi otomatis No HP kalau ada di daftar driver,
+   *  dan tampilkan opsi "Simpan ke daftar driver" kalau namanya baru. */
+  function onAssignDriverInput(ticket){
+    const nameEl = document.getElementById('assign-driver-'+ticket);
+    const hpEl = document.getElementById('assign-driver-hp-'+ticket);
+    if(!nameEl || !hpEl) return;
+    const req = (STATE.requests||[]).find(r=>r['Ticket ID']===ticket);
+    const name = nameEl.value.trim();
+    const info = name ? findDriverInfo(name, req && req['Site']) : null;
+    const hpInfo = (info && hasValidPhone(info['No HP'])) ? info['No HP'] : '';
+    if(hpInfo){
+      if(!hpEl.value || hpEl.dataset.auto === '1'){ hpEl.value = hpInfo; hpEl.dataset.auto = '1'; }
+    } else if(hpEl.dataset.auto === '1'){
+      hpEl.value = ''; hpEl.dataset.auto = '';
+    }
+    updateAssignSaveVisibility(ticket);
+  }
+  /** Opsi simpan tampil kalau driver belum ada di daftar login, atau sudah ada tapi
+   *  belum punya nomor HP dan nomornya baru diketik. */
+  function updateAssignSaveVisibility(ticket){
+    const nameEl = document.getElementById('assign-driver-'+ticket);
+    const hpEl = document.getElementById('assign-driver-hp-'+ticket);
+    const wrap = document.getElementById('assign-savewrap-'+ticket);
+    if(!nameEl || !wrap) return;
+    const req = (STATE.requests||[]).find(r=>r['Ticket ID']===ticket);
+    const name = nameEl.value.trim();
+    const inList = !!name && DRIVER_ACCOUNTS.some(acc => sameName(acc.driverName, name));
+    const info = name ? findDriverInfo(name, req && req['Site']) : null;
+    const missingPhone = !!info && !hasValidPhone(info['No HP']) && !!(hpEl && hpEl.value.trim());
+    wrap.style.display = (name && (!inList || missingPhone)) ? 'flex' : 'none';
   }
   function toggleAssign(ticket){
     assignOpenTicket = (assignOpenTicket === ticket) ? null : ticket;
@@ -2396,6 +2482,10 @@
     const selfDrive = req ? isSelfDriveReq(req) : false;
     const armadaKode = document.getElementById('assign-armada-'+ticket).value;
     let driver = '';
+    let driverWarn = '';
+    let driverHp = '';
+    let simpanDriver = false;
+    let driverCanLogin = false;
 
     if(selfDrive){
       if(!armadaKode){ showToast('Pilih armada', 'error'); return; }
@@ -2403,41 +2493,63 @@
       const driverInput = document.getElementById('assign-driver-'+ticket);
       driver = driverInput ? driverInput.value.trim() : '';
       if(!armadaKode || !driver){ showToast('Pilih armada & isi nama driver', 'error'); return; }
-      const driverHasLogin = DRIVER_ACCOUNTS.some(acc => sameName(acc.driverName, driver));
+      const hpEl = document.getElementById('assign-driver-hp-'+ticket);
+      driverHp = hpEl ? hpEl.value.trim() : '';
+      if(driverHp && !hasValidPhone(driverHp)){ showToast('No HP driver tidak valid', 'error'); return; }
+      const wrap = document.getElementById('assign-savewrap-'+ticket);
+      const saveEl = document.getElementById('assign-driver-save-'+ticket);
+      simpanDriver = !!(wrap && wrap.style.display !== 'none' && saveEl && saveEl.checked);
+      const driverHasLogin = DRIVER_ACCOUNTS.some(acc => sameName(acc.driverName, driver)) || simpanDriver;
+      driverCanLogin = driverHasLogin;
       if(!driverHasLogin){
-        showToast('⚠️ Nama driver tidak cocok dengan akun login manapun — driver tidak akan bisa lihat tugas ini', 'error');
+        driverWarn = ' ⚠️ Driver ini tidak punya akun login — dia tidak akan bisa melihat tugas di aplikasi (WA tetap dikirim).';
       }
     }
 
-    const ok = await postAction({
+    const res = await postAction({
       action: 'update_status', ticket_id: ticket, status: 'Ditugaskan',
-      armada: armadaKode, driver: driver,
+      armada: armadaKode, driver: driver, driver_hp: driverHp, simpan_driver: simpanDriver,
       armada_kode_untuk_update: armadaKode, armada_status_baru: 'Dipakai'
-    }, selfDrive ? 'Armada di-assign (self-drive, tanpa driver)' : 'Trip di-assign ke ' + armadaKode);
+    }, selfDrive ? 'Armada di-assign (self-drive, tanpa driver)' : 'Trip di-assign ke ' + armadaKode + driverWarn, driverWarn ? 7000 : 0);
     assignOpenTicket = null;
-    // Notifikasi otomatis ke requester (armada, driver kalau ada, cost center)
-    // & ke driver (link langsung ke form Mulai Tugas). Pakai data yang baru
-    // saja kita kirim (armadaKode/driver) supaya tidak menunggu STATE
-    // ter-refresh dulu dari server (yang baru terjadi ~900ms kemudian).
-    if(ok){
-      const patched = req ? Object.assign({}, req, {
-        'Armada Assigned': armadaKode, 'Driver': driver, 'Status': 'Ditugaskan'
-      }) : null;
+    if(!res) return;
+
+    // Data yang baru saja dikirim dipakai langsung (tidak menunggu STATE ter-refresh ~900ms).
+    const info = driver ? findDriverInfo(driver, req && req['Site']) : null;
+    const patched = req ? Object.assign({}, req, {
+      'Armada Assigned': armadaKode, 'Driver': driver, 'Status': 'Ditugaskan',
+      'No HP Driver': driverHp || ((info && hasValidPhone(info['No HP'])) ? info['No HP'] : ''),
+      '_login': driverCanLogin
+    }) : null;
+
+    const wa = res.wa;
+    if(wa && wa.enabled){
+      // WA sudah dikirim otomatis oleh server. Yang gagal dibuka manual lewat wa.me.
+      const notes = []; let allOk = true;
+      if(wa.requester && wa.requester.sent){ notes.push('✓ WA terkirim ke requester'); }
+      else { allOk = false; notes.push('⚠️ WA ke requester belum terkirim' + (wa.requester && wa.requester.reason ? ' ('+wa.requester.reason+')' : '')); notifyRequester(ticket, patched); }
+      if(!selfDrive && wa.driver && !wa.driver.skipped){
+        if(wa.driver.sent){ notes.push('✓ WA terkirim ke driver'); }
+        else { allOk = false; notes.push('⚠️ WA ke driver belum terkirim' + (wa.driver.reason ? ' ('+wa.driver.reason+')' : '')); notifyDriverAssigned(ticket, patched); }
+      }
+      showToast(notes.join('  '), allOk ? 'success' : 'error', 7000, true);
+    } else {
+      // Pengiriman otomatis tidak aktif -> buka WhatsApp (wa.me) untuk dikirim manual.
       notifyRequester(ticket, patched);
       if(!selfDrive) notifyDriverAssigned(ticket, patched);
     }
   }
 
-  async function postAction(payload, successMsg){
+  async function postAction(payload, successMsg, toastMs){
     try{
-      await runServer('updateRequestStatus', payload);
-      showToast('✓ ' + successMsg, 'success');
+      const res = await runServer('updateRequestStatus', payload);
+      showToast('✓ ' + successMsg, 'success', toastMs);
       setTimeout(loadData, 900);
-      return true;
+      return res || { status: 'ok' };
     }catch(err){
       console.error(err);
       showToast((err && err.code) ? err.message : 'Gagal update. Cek koneksi.', 'error');
-      return false;
+      return null;
     }
   }
 
@@ -2714,11 +2826,16 @@
     updateGpsHint('tujuan');
   }
 
-  function showToast(msg, type){
+  let toastTimer = null;
+  /** append=true: kalau toast sebelumnya masih tampil, pesan baru DITAMBAHKAN di
+   *  belakangnya (bukan menimpa), supaya peringatan penting tidak langsung hilang. */
+  function showToast(msg, type, ms, append){
     const t = document.getElementById('toast');
-    t.textContent = msg;
+    const showing = t.className.indexOf('show') !== -1 && t.textContent;
+    t.textContent = (append && showing) ? (t.textContent + '  ' + msg) : msg;
     t.className = 'show ' + (type||'');
-    setTimeout(()=>{ t.className = t.className.replace('show',''); }, 3000);
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(()=>{ t.className = t.className.replace('show',''); }, (append && showing) ? Math.max(ms||0, 7000) : (ms || 3000));
   }
 
   /* ======================= INIT ======================= */

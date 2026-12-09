@@ -189,6 +189,14 @@
     text-align:center;text-decoration:none;display:inline-flex;align-items:center;justify-content:center;gap:5px;
   }
   .btn-assign{background:var(--blue);color:#fff;}
+  .trip-actions .btn-reject{background:transparent;color:var(--red);border:1px solid var(--red);}
+  .trip-actions .btn-reject.solid{background:var(--red);color:#fff;}
+  .assign-box button.btn-reject-confirm{background:var(--red);}
+  .assign-box textarea{
+    width:100%;background:var(--bg);border:1px solid var(--line);color:var(--text);min-height:64px;resize:vertical;
+    border-radius:7px;padding:9px 10px;font-size:12.5px;margin-bottom:8px;font-family:'Inter',sans-serif;
+  }
+  .no-armada-note{color:var(--red);font-weight:600;}
   .btn-progress{background:var(--purple);color:#fff;}
   .btn-done{background:var(--green);color:#fff;}
   .btn-map{background:#1a73e8;color:#fff;}
@@ -1150,23 +1158,26 @@
   }
 
   let STATE = { requests: [], armada: [], driver: [], pic: [] };
-  let openGroups = { 'Menunggu': true, 'Ditugaskan': true, 'Berjalan': true, 'Selesai': true };
+  let openGroups = { 'Menunggu': true, 'Ditugaskan': true, 'Berjalan': true, 'Selesai': true, 'Ditolak': false };
   let assignOpenTicket = null;
+  let rejectOpenTicket = null;
   let driverActionOpenTicket = null;
 
   const STATUS_COLORS = {
     'Menunggu': 'var(--orange)',
     'Ditugaskan': 'var(--blue)',
     'Berjalan': 'var(--purple)',
-    'Selesai': 'var(--green)'
+    'Selesai': 'var(--green)',
+    'Ditolak': 'var(--red)'
   };
   const STATUS_DIM = {
     'Menunggu': 'var(--orange-dim)',
     'Ditugaskan': 'var(--blue-dim)',
     'Berjalan': 'var(--purple-dim)',
-    'Selesai': 'var(--green-dim)'
+    'Selesai': 'var(--green-dim)',
+    'Ditolak': 'var(--primary-dim)'
   };
-  const STATUS_ORDER = ['Menunggu','Ditugaskan','Berjalan','Selesai'];
+  const STATUS_ORDER = ['Menunggu','Ditugaskan','Berjalan','Selesai','Ditolak'];
 
   /* ======================= GPS / PETA LOKASI =======================
    * Menyimpan koordinat opsional untuk "Titik Jemput" & "Tujuan" di form
@@ -1681,7 +1692,7 @@
   function renderStats(){
     const reqs = scoped(STATE.requests || []);
     const today = todayStr();
-    const hariIni = reqs.filter(r => r['Tanggal'] === today).length;
+    const hariIni = reqs.filter(r => r['Tanggal'] === today && r['Status'] !== 'Ditolak').length;
     const menunggu = reqs.filter(r => r['Status'] === 'Menunggu').length;
     const berjalan = reqs.filter(r => r['Status'] === 'Berjalan').length;
     const armada = scoped(STATE.armada || []);
@@ -1770,7 +1781,7 @@
    *  (mis. ada request baru) ketika PIC sedang mengisi form. */
   function captureAssignInputs(){
     const snap = { vals: {}, focus: null };
-    document.querySelectorAll('[id^="assign-armada-"],[id^="assign-driver-"]').forEach(function(el){ snap.vals[el.id] = (el.type === 'checkbox') ? el.checked : el.value; });
+    document.querySelectorAll('[id^="assign-armada-"],[id^="assign-driver-"],[id^="reject-reason-"]').forEach(function(el){ snap.vals[el.id] = (el.type === 'checkbox') ? el.checked : el.value; });
     const act = document.activeElement;
     if(act && act.id && Object.prototype.hasOwnProperty.call(snap.vals, act.id)){
       snap.focus = { id: act.id, s: act.selectionStart, e: act.selectionEnd };
@@ -1829,7 +1840,21 @@
     const selfDrive = isSelfDriveReq(r);
     let actions = '';
     if(status === 'Menunggu'){
-      actions = '<div class="trip-actions"><button class="btn-assign" onclick="toggleAssign(\''+ticket+'\')">Assign Armada'+(selfDrive?' (Self-Drive)':'')+'</button>'+mapsButtonHtml(r)+'</div>';
+      const siteReady = (STATE.armada||[]).filter(a=>a['Status']==='Tersedia' && (!r['Site'] || a['Site']===r['Site'])).length;
+      const noCar = siteReady === 0;
+      actions = '<div class="trip-actions"><button class="btn-assign" onclick="toggleAssign(\''+ticket+'\')">Assign Armada'+(selfDrive?' (Self-Drive)':'')+'</button>'+
+        '<button class="btn-reject'+(noCar?' solid':'')+'" onclick="toggleReject(\''+ticket+'\')">🚫 Tolak</button>'+mapsButtonHtml(r)+'</div>';
+      if(noCar){
+        actions = '<div class="trip-row no-armada-note">🚫 Tidak ada armada tersedia'+(r['Site']?' di site '+esc(r['Site']):'')+' saat ini</div>' + actions;
+      }
+      if(rejectOpenTicket === ticket){
+        const defReason = noCar ? 'Mohon maaf, saat ini tidak ada armada yang tersedia'+(r['Site']?' di site '+r['Site']:'')+' pada jadwal tersebut.' : '';
+        actions += '<div class="assign-box">'+
+          '<div class="empty-body" style="margin-bottom:8px;color:var(--red);">Request ini akan ditolak dan requester diberi tahu lewat WhatsApp.</div>'+
+          '<textarea id="reject-reason-'+ticket+'" maxlength="300" placeholder="Alasan penolakan (wajib, terlihat oleh requester)">'+esc(defReason)+'</textarea>'+
+          '<button type="button" class="btn-reject-confirm" onclick="confirmReject(\''+ticket+'\')">Konfirmasi Tolak</button>'+
+        '</div>';
+      }
       if(assignOpenTicket === ticket){
         const reqSite = r['Site'] || '';
         const allTersedia = (STATE.armada||[]).filter(a=>a['Status']==='Tersedia');
@@ -1860,7 +1885,10 @@
         '</div>';
       }
     } else if(status === 'Ditugaskan' || status === 'Berjalan'){
-      actions = '<div class="trip-actions"><button class="btn-wa" style="flex:1;padding:9px;font-size:12px;" onclick="notifyRequester(\''+ticket+'\')">📤 Notify Requester</button>'+mapsButtonHtml(r)+'</div>';
+      const canNotifyDriver = !selfDrive && !!r['Driver'];
+      actions = '<div class="trip-actions"><button class="btn-wa" style="flex:1;padding:9px;font-size:12px;" onclick="notifyRequester(\''+ticket+'\')">📤 Notify Requester</button>'+
+        (canNotifyDriver ? '<button class="btn-wa" style="flex:1;padding:9px;font-size:12px;" onclick="sendDriverWaBtn(\''+ticket+'\', this)">📲 Kirim WA ke Driver</button>' : '')+
+        mapsButtonHtml(r)+'</div>';
     } else if(status === 'Selesai'){
       const mapsHtml = mapsButtonHtml(r);
       if(mapsHtml) actions = '<div class="trip-actions">'+mapsHtml+'</div>';
@@ -1873,6 +1901,7 @@
       '<div class="trip-row">📍 '+esc(r['Lokasi Awal']||'')+' → '+esc(r['Tujuan']||'')+'</div>'+
       '<div class="trip-row">🕒 '+esc(r['Tanggal']||'')+' · berangkat '+esc(r['Jam']||'')+' · pulang '+esc(r['Jam Pulang']||'-')+'</div>'+
       '<div class="trip-row">👥 '+esc(r['Jumlah Penumpang']||'')+' penumpang · '+esc(r['Jenis Kendaraan']||'')+'</div>'+
+      (status==='Ditolak' ? '<div class="trip-row">🚫 Alasan: '+esc(r['Alasan Penolakan']||'-')+'</div>' : '')+
       (r['Armada Assigned'] ? '<div class="trip-row">🚐 '+esc(getArmadaLabel(r['Armada Assigned']))+(r['Driver'] ? ' · '+esc(r['Driver']) : (selfDrive ? ' · <b>Tanpa Driver (diambil sendiri)</b>' : ''))+'</div>' : '')+
       (selfDrive && r['Foto SIM'] && status!=='Selesai' ? '<div class="trip-row">🪪 <a class="copy-btn" href="'+esc(r['Foto SIM'])+'" target="_blank" rel="noopener">Lihat Foto SIM</a></div>' : '')+
       (status==='Berjalan' && r['KM Awal'] ? '<div class="trip-row">🛣️ KM Awal: '+esc(r['KM Awal'])+' (mulai '+esc(r['Waktu Mulai']||'-')+')</div>' : '')+
@@ -2112,7 +2141,7 @@
     el.innerHTML = reqs.map(r=>{
       const kmBiayaLine = r['Status']==='Selesai'
         ? '<br>🛣️ '+esc(r['KM Awal']||'-')+' → '+esc(r['KM Akhir']||'-')+' km · 💵 Rp '+esc(r['Total Biaya']||'0')
-        : '';
+        : (r['Status']==='Ditolak' ? '<br>🚫 Alasan: '+esc(r['Alasan Penolakan']||'-') : '');
       const mapsHtml = mapsButtonHtml(r);
       return '<div class="riwayat-item"><div class="riwayat-top"><span class="nm">'+(r['Site']?'<span class="site-tag">'+esc(r['Site'])+'</span>':'')+(isSelfDriveReq(r)?'<span class="site-tag" style="color:var(--blue);background:var(--blue-dim);">🚗 SELF-DRIVE</span>':'')+esc(r['Nama']||'')+'</span><span class="tk">'+esc(r['Ticket ID']||'')+'</span></div>'+
         '<div class="riwayat-meta">'+esc(r['Lokasi Awal']||'')+' → '+esc(r['Tujuan']||'')+'<br>'+
@@ -2248,7 +2277,10 @@
       '<div class="trip-row">🏷️ Departemen: '+esc(r['Departemen']||'-')+' · CC: '+esc(r['Cost Center']||'-')+' · NIK: '+esc(r['NIK']||'-')+'</div>'+
       '<div class="trip-row">📍 '+esc(r['Lokasi Awal']||'')+' → '+esc(r['Tujuan']||'')+'</div>'+
       '<div class="trip-row">🕒 '+esc(r['Tanggal']||'')+' · berangkat '+esc(r['Jam']||'')+' · pulang '+esc(r['Jam Pulang']||'-')+'</div>'+
-      (r['Armada Assigned'] ?
+      (status === 'Ditolak' ?
+        '<div class="trip-row" style="color:var(--red);flex-wrap:wrap;">🚫 Request ditolak. Alasan: <b>'+esc(r['Alasan Penolakan']||'-')+'</b></div>'+
+        '<div class="trip-row">Silakan ajukan request baru atau hubungi PIC site '+esc(r['Site']||'')+'.</div>'
+      : r['Armada Assigned'] ?
         '<div class="trip-row">🚐 Mobil: <b style="color:var(--text)">'+esc(getArmadaLabel(r['Armada Assigned']))+'</b></div>'+
         driverRow+
         kmBiayaBlock
@@ -2365,6 +2397,29 @@
     window.open('https://wa.me/'+phoneDriver+'?text='+encodeURIComponent(msg), '_blank_driver');
   }
 
+  /** Tombol "Kirim WA ke Driver": kirim (ulang) tugas + rute ke driver. Otomatis lewat
+   *  server kalau WA gateway aktif; kalau tidak aktif atau gagal -> buka wa.me. */
+  async function sendDriverWaBtn(ticket, btn){
+    const r = (STATE.requests||[]).find(x=>x['Ticket ID']===ticket);
+    if(!r) return;
+    const label = btn ? btn.textContent : '';
+    if(btn){ btn.disabled = true; btn.textContent = 'Mengirim…'; }
+    try{
+      const res = await runServer('notifyDriver', { ticket_id: ticket });
+      const wa = res && res.wa;
+      if(wa && wa.enabled && wa.driver && wa.driver.sent){
+        showToast('✓ WA terkirim ke driver ' + r['Driver'], 'success');
+      } else {
+        if(wa && wa.enabled) showToast('⚠️ WA otomatis ke driver gagal' + (wa.driver && wa.driver.reason ? ' ('+wa.driver.reason+')' : '') + ' — membuka WhatsApp manual', 'error', 6000);
+        notifyDriverAssigned(ticket, r);
+      }
+    }catch(err){
+      showToast((err && err.message) || 'Gagal mengirim WA ke driver', 'error', 7000);
+    }finally{
+      if(btn){ btn.disabled = false; btn.textContent = label; }
+    }
+  }
+
   /* ======================= INTERACTIONS ======================= */
   function toggleGroup(status){
     openGroups[status] = !openGroups[status];
@@ -2401,8 +2456,14 @@
     const missingPhone = !!info && !hasValidPhone(info['No HP']) && !!(hpEl && hpEl.value.trim());
     wrap.style.display = (name && (!inList || missingPhone)) ? 'flex' : 'none';
   }
+  function toggleReject(ticket){
+    rejectOpenTicket = (rejectOpenTicket === ticket) ? null : ticket;
+    if(rejectOpenTicket) assignOpenTicket = null;
+    renderDispatchBoard();
+  }
   function toggleAssign(ticket){
     assignOpenTicket = (assignOpenTicket === ticket) ? null : ticket;
+    if(assignOpenTicket) rejectOpenTicket = null;
     renderDispatchBoard();
   }
   /** Normalisasi data armada dari sheet supaya tahan terhadap variasi nama kolom
@@ -2475,6 +2536,46 @@
     const nopol = a['No Polisi'] || a['No. Polisi'] || a['Plat'] || '';
     const jenis = a['Jenis'] || '';
     return (nopol ? nopol+' ('+kode+')' : kode) + (jenis ? ' — '+jenis : '');
+  }
+
+  /** WA manual (wa.me) ke requester berisi alasan penolakan — dipakai kalau pengiriman
+   *  otomatis dari server tidak aktif atau gagal. */
+  function notifyRejected(ticket, r){
+    if(!r || !hasValidPhone(r['Kontak'])){ showToast('Nomor kontak requester tidak ditemukan', 'error', 7000, true); return; }
+    const msg = 'Halo '+r['Nama']+', mohon maaf, request kendaraan Anda (tiket '+ticket+') belum dapat dipenuhi.\n\n'+
+      'Alasan      : '+(r['Alasan Penolakan']||'-')+'\n'+
+      'Jadwal      : '+r['Tanggal']+' jam '+r['Jam']+' (pulang '+(r['Jam Pulang']||'-')+')\n'+
+      'Rute        : '+r['Lokasi Awal']+' → '+r['Tujuan']+'\n\n'+
+      'Silakan ajukan request lagi di lain waktu, atau hubungi PIC '+(r['Site']||'')+' bila perlu bantuan.\n\n'+
+      'Cek status & detail:\n'+buildAppLink('status', ticket);
+    window.open('https://wa.me/'+normalizePhone(r['Kontak'])+'?text='+encodeURIComponent(msg), '_blank');
+  }
+
+  async function confirmReject(ticket){
+    const el = document.getElementById('reject-reason-'+ticket);
+    const alasan = el ? el.value.trim() : '';
+    if(alasan.length < 3){ showToast('Isi alasan penolakan', 'error'); return; }
+    const req = (STATE.requests||[]).find(r=>r['Ticket ID']===ticket);
+    let res;
+    try{
+      res = await runServer('rejectRequest', { ticket_id: ticket, alasan: alasan });
+    }catch(err){
+      console.error(err);
+      showToast((err && err.code) ? err.message : 'Gagal menolak. Cek koneksi.', 'error', 7000);
+      if(err && err.code && err.code !== 'UNAUTHORIZED'){ rejectOpenTicket = null; loadData(true); } // status mungkin sudah berubah
+      return;
+    }
+    rejectOpenTicket = null;
+    showToast('✓ Request ' + ticket + ' ditolak', 'success');
+    setTimeout(loadData, 900);
+    const patched = req ? Object.assign({}, req, { 'Status': 'Ditolak', 'Alasan Penolakan': alasan }) : null;
+    const wa = res && res.wa;
+    if(wa && wa.enabled && wa.requester && wa.requester.sent){
+      showToast('✓ WA terkirim ke requester', 'success', 5000, true);
+    } else {
+      if(wa && wa.enabled) showToast('⚠️ WA ke requester belum terkirim' + (wa.requester && wa.requester.reason ? ' ('+wa.requester.reason+')' : ''), 'error', 7000, true);
+      notifyRejected(ticket, patched);
+    }
   }
 
   async function confirmAssign(ticket){

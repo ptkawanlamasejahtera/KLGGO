@@ -1966,35 +1966,50 @@
    *  (mis. PDF bukti biaya) dikirim apa adanya. */
   function readFileSmart(file, maxWidth, quality){
     maxWidth = maxWidth || 1280; quality = quality || 0.7;
+    const blobToBase64 = (blob)=> new Promise((res, rej)=>{
+      const fr = new FileReader();
+      fr.onload = ()=>res(String(fr.result).split(',')[1]);
+      fr.onerror = ()=>rej(new Error('Gagal membaca file'));
+      fr.readAsDataURL(blob);
+    });
+    if(!file) return Promise.reject(new Error('no file'));
+    if(!(file.type && file.type.startsWith('image/'))){
+      return blobToBase64(file).then(base64=>{
+        const mime = file.type || 'application/octet-stream';
+        return { base64, mime, ext: mime === 'application/pdf' ? 'pdf' : 'bin' };
+      });
+    }
+    // Hemat memori (penting untuk HP RAM kecil): foto kamera TIDAK dibaca penuh ke base64.
+    // Pakai object URL (tanpa salinan string) -> ukur -> decode langsung ke ukuran kecil
+    // (createImageBitmap resize) -> canvas kecil -> JPEG blob -> base64 hanya dari hasil kecil.
     return new Promise((resolve, reject)=>{
-      if(!file){ reject(new Error('no file')); return; }
-      const reader = new FileReader();
-      if(file.type && file.type.startsWith('image/')){
-        reader.onload = function(e){
-          const img = new Image();
-          img.onload = function(){
-            let w = img.width, h = img.height;
-            if(w > maxWidth){ h = Math.round(h * maxWidth / w); w = maxWidth; }
-            const canvas = document.createElement('canvas');
-            canvas.width = w; canvas.height = h;
-            canvas.getContext('2d').drawImage(img, 0, 0, w, h);
-            const dataUrl = canvas.toDataURL('image/jpeg', quality);
-            resolve({ base64: dataUrl.split(',')[1], mime: 'image/jpeg', ext: 'jpg' });
-          };
-          img.onerror = ()=>reject(new Error('Gagal membaca gambar'));
-          img.src = e.target.result;
-        };
-      } else {
-        reader.onload = function(e){
-          const result = e.target.result;
-          const base64 = result.split(',')[1];
-          const mime = file.type || 'application/octet-stream';
-          const ext = mime === 'application/pdf' ? 'pdf' : 'bin';
-          resolve({ base64, mime, ext });
-        };
-      }
-      reader.onerror = ()=>reject(new Error('Gagal membaca file'));
-      reader.readAsDataURL(file);
+      const url = URL.createObjectURL(file);
+      const img = new Image();
+      const done = ()=>{ try{ URL.revokeObjectURL(url); }catch(e){} img.onload = img.onerror = null; img.src = ''; };
+      img.onerror = ()=>{ done(); reject(new Error('Gagal membaca gambar')); };
+      img.onload = async function(){
+        try{
+          const ow = img.naturalWidth || img.width, oh = img.naturalHeight || img.height;
+          let w = ow, h = oh;
+          if(w > maxWidth){ h = Math.round(h * maxWidth / w); w = maxWidth; }
+          let source = img, bitmap = null;
+          if(w < ow && typeof createImageBitmap === 'function'){
+            try{ bitmap = await createImageBitmap(file, { resizeWidth: w, resizeHeight: h, resizeQuality: 'medium' }); source = bitmap; }
+            catch(e){ bitmap = null; source = img; }
+          }
+          const canvas = document.createElement('canvas');
+          canvas.width = w; canvas.height = h;
+          canvas.getContext('2d').drawImage(source, 0, 0, w, h);
+          if(bitmap && bitmap.close) bitmap.close();
+          done();
+          const blob = await new Promise(r=>canvas.toBlob(r, 'image/jpeg', quality));
+          canvas.width = canvas.height = 0; // bebaskan memori canvas
+          if(!blob) throw new Error('Gagal memproses gambar');
+          const base64 = await blobToBase64(blob);
+          resolve({ base64, mime: 'image/jpeg', ext: 'jpg' });
+        }catch(err){ done(); reject(err); }
+      };
+      img.src = url;
     });
   }
 

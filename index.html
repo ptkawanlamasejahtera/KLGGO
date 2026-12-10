@@ -2403,6 +2403,7 @@
     const msg = 'Halo '+r['Driver']+', ada tugas baru untukmu (tiket '+ticket+').\n\n'+
       'Mobil       : '+getArmadaLabel(r['Armada Assigned'])+'\n'+
       'Requester   : '+r['Nama']+' ('+(r['Kontak']||'-')+')\n'+
+      'Cost Center : '+(r['Cost Center']||'-')+'\n'+
       'Jadwal      : '+r['Tanggal']+' jam '+r['Jam']+' (pulang '+(r['Jam Pulang']||'-')+')\n'+
       'Rute        : '+r['Lokasi Awal']+' → '+r['Tujuan']+'\n\n'+
       (routeUrl ? 'Buka rute di Google Maps:\n'+routeUrl+'\n\n' : '')+

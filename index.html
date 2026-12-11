@@ -570,7 +570,7 @@
         <div class="stat-card">
           <div class="stat-icon green">🚚</div>
           <div class="stat-num" id="stat-armada">0/0</div>
-          <div class="stat-label">Armada Tersedia</div>
+          <div class="stat-label">Armada Tersedia (Hari Ini)</div>
         </div>
       </div>
 
@@ -770,11 +770,11 @@
   <!-- ================= PAPAN FLEET ================= -->
   <div class="view" id="view-fleet">
     <div class="panel">
-      <p class="panel-title">Tersedia</p>
+      <p class="panel-title">Tersedia (Hari Ini)</p>
       <div id="fleet-tersedia"><div class="loading-row">Memuat…</div></div>
     </div>
     <div class="panel">
-      <p class="panel-title">Sedang Dipakai</p>
+      <p class="panel-title">Sedang Dipakai (Hari Ini)</p>
       <div id="fleet-dipakai"><div class="loading-row">Memuat…</div></div>
     </div>
   </div>
@@ -1669,7 +1669,7 @@
     const groups = groupBySite(armada);
     el.innerHTML = groups.map(g=>{
       const total = g.items.length;
-      const tersedia = g.items.filter(a=>a['Status']==='Tersedia').length;
+      const tersedia = g.items.filter(a=>isArmadaFree(a, todayStr())).length;
       const pct = total ? Math.round(tersedia/total*100) : 0;
       return '<div class="site-avail-card">'+
         '<div class="nm">'+esc(g.site)+'</div>'+
@@ -1679,6 +1679,22 @@
       '</div>';
     }).join('');
   }
+
+  /** Ketersediaan armada dibaca PER TANGGAL. Armada "Dipakai" pada tanggal D kalau ada request
+   *  lain (Ditugaskan/Berjalan) yang memegangnya di tanggal D; trip yang sedang Berjalan juga
+   *  memblokir hari ini. Kolom Status di sheet hanya dipakai kalau berisi selain Tersedia/Dipakai
+   *  (mis. "Servis") -> armada dianggap tidak bisa dipakai di tanggal berapa pun. */
+  function armadaStatusOn(a, date, excludeTicket){
+    const manual = String(a['Status']||'').trim();
+    if(manual && manual !== 'Tersedia' && manual !== 'Dipakai') return manual;
+    const today = todayStr();
+    const busy = (STATE.requests||[]).some(r=>
+      r['Armada Assigned'] === a['Kode'] && r['Ticket ID'] !== excludeTicket &&
+      ((r['Status']==='Ditugaskan' || r['Status']==='Berjalan') && r['Tanggal'] === date ||
+       r['Status']==='Berjalan' && date === today));
+    return busy ? 'Dipakai' : 'Tersedia';
+  }
+  function isArmadaFree(a, date, excludeTicket){ return armadaStatusOn(a, date, excludeTicket) === 'Tersedia'; }
 
   function todayStr(){
     const d = new Date();
@@ -1696,7 +1712,7 @@
     const menunggu = reqs.filter(r => r['Status'] === 'Menunggu').length;
     const berjalan = reqs.filter(r => r['Status'] === 'Berjalan').length;
     const armada = scoped(STATE.armada || []);
-    const tersedia = armada.filter(a => a['Status'] === 'Tersedia').length;
+    const tersedia = armada.filter(a => isArmadaFree(a, today)).length;
 
     document.getElementById('stat-hari-ini').textContent = hariIni;
     document.getElementById('stat-menunggu').textContent = menunggu;
@@ -1768,11 +1784,12 @@
     const el = document.getElementById('armada-list');
     if(armada.length === 0){ el.innerHTML = '<div class="empty-body">Belum ada data armada.</div>'; return; }
     el.innerHTML = armada.map(a=>{
-      const badgeClass = a['Status']==='Tersedia' ? 'tersedia' : 'dipakai';
+      const stNow = armadaStatusOn(a, todayStr());
+      const badgeClass = stNow==='Tersedia' ? 'tersedia' : 'dipakai';
       return '<div class="armada-item">'+
         '<div class="armada-info">'+(a['Site']?'<span class="site-tag">'+esc(a['Site'])+'</span>':'')+'<span class="armada-plate">'+esc(a['No Polisi']||a['Kode']||'')+'</span>'+
         '<span class="armada-jenis">'+esc(a['Jenis']||'')+'</span></div>'+
-        '<span class="badge '+badgeClass+'">'+esc((a['Status']||'').toUpperCase())+'</span></div>';
+        '<span class="badge '+badgeClass+'">'+esc(stNow.toUpperCase())+'</span></div>';
     }).join('');
   }
 
@@ -1840,15 +1857,15 @@
     const selfDrive = isSelfDriveReq(r);
     let actions = '';
     if(status === 'Menunggu'){
-      const siteReady = (STATE.armada||[]).filter(a=>a['Status']==='Tersedia' && (!r['Site'] || a['Site']===r['Site'])).length;
+      const siteReady = (STATE.armada||[]).filter(a=>isArmadaFree(a, r['Tanggal'], ticket) && (!r['Site'] || a['Site']===r['Site'])).length;
       const noCar = siteReady === 0;
       actions = '<div class="trip-actions"><button class="btn-assign" onclick="toggleAssign(\''+ticket+'\')">Assign Armada'+(selfDrive?' (Self-Drive)':'')+'</button>'+
         '<button class="btn-reject'+(noCar?' solid':'')+'" onclick="toggleReject(\''+ticket+'\')">🚫 Tolak</button>'+mapsButtonHtml(r)+'</div>';
       if(noCar){
-        actions = '<div class="trip-row no-armada-note">🚫 Tidak ada armada tersedia'+(r['Site']?' di site '+esc(r['Site']):'')+' saat ini</div>' + actions;
+        actions = '<div class="trip-row no-armada-note">🚫 Tidak ada armada tersedia'+(r['Site']?' di site '+esc(r['Site']):'')+' pada '+esc(r['Tanggal']||'tanggal tersebut')+'</div>' + actions;
       }
       if(rejectOpenTicket === ticket){
-        const defReason = noCar ? 'Mohon maaf, saat ini tidak ada armada yang tersedia'+(r['Site']?' di site '+r['Site']:'')+' pada jadwal tersebut.' : '';
+        const defReason = noCar ? 'Mohon maaf, tidak ada armada yang tersedia'+(r['Site']?' di site '+r['Site']:'')+' pada tanggal '+(r['Tanggal']||'tersebut')+'.' : '';
         actions += '<div class="assign-box">'+
           '<div class="empty-body" style="margin-bottom:8px;color:var(--red);">Request ini akan ditolak dan requester diberi tahu lewat WhatsApp.</div>'+
           '<textarea id="reject-reason-'+ticket+'" maxlength="300" placeholder="Alasan penolakan (wajib, terlihat oleh requester)">'+esc(defReason)+'</textarea>'+
@@ -1857,12 +1874,13 @@
       }
       if(assignOpenTicket === ticket){
         const reqSite = r['Site'] || '';
-        const allTersedia = (STATE.armada||[]).filter(a=>a['Status']==='Tersedia');
+        const allTersedia = (STATE.armada||[]).filter(a=>isArmadaFree(a, r['Tanggal'], ticket));
         const available = reqSite ? allTersedia.filter(a=>a['Site']===reqSite) : allTersedia;
         const siteDrivers = (STATE.driver||[]).filter(dr=>!reqSite || dr['Site']===reqSite);
         const driverListId = 'driverlist-'+ticket;
         actions += '<div class="assign-box">'+
-          (reqSite && available.length===0 && allTersedia.length>0 ? '<div class="empty-body" style="margin-bottom:8px;">Tidak ada armada tersedia di site '+esc(reqSite)+'. Menampilkan semua armada tersedia sebagai alternatif.</div>' : '')+
+          '<div class="empty-body" style="margin-bottom:8px;">📅 Armada tersedia untuk tanggal <b>'+esc(r['Tanggal']||'-')+'</b></div>'+
+          (reqSite && available.length===0 && allTersedia.length>0 ? '<div class="empty-body" style="margin-bottom:8px;">Tidak ada armada tersedia di site '+esc(reqSite)+' pada tanggal ini. Menampilkan semua armada tersedia sebagai alternatif.</div>' : '')+
           (selfDrive ? '<div class="empty-body" style="margin-bottom:8px;color:var(--blue);">🚗 Request ini "Unit Saja" (self-drive) — tidak perlu isi nama driver. Requester sendiri yang akan update Mulai/Selesai lewat Cek Status.</div>' : '')+
           '<select id="assign-armada-'+ticket+'">'+
             ((available.length? available : allTersedia).length? (available.length?available:allTersedia).map(a=>{
@@ -2068,12 +2086,15 @@
     if(!fotoInput || !fotoInput.files || !fotoInput.files[0]){ showToast('Lampirkan foto odometer KM Awal', 'error'); return; }
 
     const btn = document.getElementById(ids.btn);
-    if(btn){ btn.disabled = true; btn.textContent = 'Mengunggah foto…'; }
+    if(btn){ btn.disabled = true; btn.textContent = 'Menyimpan…'; }
     try{
-      const fotoUrl = await uploadTripFileFor(ticket, fotoInput.files[0], 'km-awal');
-      await runServer('startTrip', { ticket_id: ticket, km_awal: kmAwal, foto_km_awal_url: fotoUrl });
+      // Foto odometer dikecilkan (angka tetap terbaca) lalu dikirim BERSAMA data mulai tugas
+      // dalam satu panggilan -> jauh lebih cepat daripada unggah foto dulu baru simpan.
+      const f = await readFileSmart(fotoInput.files[0], 1024, 0.6);
+      await runServer('startTrip', { ticket_id: ticket, km_awal: kmAwal,
+        foto_base64: f.base64, foto_mime: f.mime, foto_name: ticket + '-km-awal-' + Date.now() + '.' + f.ext });
       showToast('✓ Perjalanan dimulai, KM Awal & foto tercatat', 'success');
-      setTimeout(()=>{ loadData(); if(afterSuccess) afterSuccess(); }, 700);
+      loadData(); if(afterSuccess) afterSuccess();
     }catch(err){
       console.error(err);
       showToast((err && err.code) ? err.message : 'Gagal menyimpan/mengunggah foto. Cek koneksi.', 'error');
@@ -2102,9 +2123,11 @@
     const btn = document.getElementById(ids.btn);
     if(btn){ btn.disabled = true; btn.textContent = 'Mengunggah foto…'; }
     try{
-      const fotoKmUrl = await uploadTripFileFor(ticket, fotoKmInput.files[0], 'km-akhir');
-      const fotoBiayaUrl = await uploadTripFileFor(ticket, fotoBiayaInput.files[0], 'bukti-biaya');
-      const fotoDokUrl = await uploadTripFileFor(ticket, fotoDokInput.files[0], 'dokumentasi-unit');
+      const [fotoKmUrl, fotoBiayaUrl, fotoDokUrl] = await Promise.all([
+        uploadTripFileFor(ticket, fotoKmInput.files[0], 'km-akhir'),
+        uploadTripFileFor(ticket, fotoBiayaInput.files[0], 'bukti-biaya'),
+        uploadTripFileFor(ticket, fotoDokInput.files[0], 'dokumentasi-unit')
+      ]);
       await runServer('finishTrip', {
         ticket_id: ticket, km_akhir: kmAkhir, total_biaya: biaya,
         armada_kode_untuk_update: req ? req['Armada Assigned'] : '',
@@ -2169,8 +2192,8 @@
 
   function renderFleet(){
     const armada = scoped(STATE.armada || []);
-    const tersedia = armada.filter(a=>a['Status']==='Tersedia');
-    const dipakai = armada.filter(a=>a['Status']!=='Tersedia');
+    const tersedia = armada.filter(a=>isArmadaFree(a, todayStr()));
+    const dipakai = armada.filter(a=>!isArmadaFree(a, todayStr()));
     document.getElementById('fleet-tersedia').innerHTML = tersedia.length ?
       groupBySite(tersedia).map(g=>'<div class="site-group-title">'+esc(g.site)+'</div>'+g.items.map(fleetRow).join('')).join('') :
       '<div class="empty-body">Tidak ada armada tersedia.</div>';
@@ -2180,9 +2203,10 @@
   }
 
   function fleetRow(a){
-    const badgeClass = a['Status']==='Tersedia' ? 'tersedia' : 'dipakai';
+    const stNow = armadaStatusOn(a, todayStr());
+    const badgeClass = stNow==='Tersedia' ? 'tersedia' : 'dipakai';
     return '<div class="armada-item"><div class="armada-info"><span class="armada-plate">'+esc(a['No Polisi']||a['Kode']||'')+'</span>'+
-      '<span class="armada-jenis">'+esc(a['Jenis']||'')+'</span></div><span class="badge '+badgeClass+'">'+esc((a['Status']||'').toUpperCase())+'</span></div>';
+      '<span class="armada-jenis">'+esc(a['Jenis']||'')+'</span></div><span class="badge '+badgeClass+'">'+esc(stNow.toUpperCase())+'</span></div>';
   }
 
   function renderArmadaDetail(){
@@ -2197,7 +2221,7 @@
       const active = reqs.find(r => r['Armada Assigned']===a['Kode'] && (r['Status']==='Ditugaskan'||r['Status']==='Berjalan'));
       return '<div class="armada-item"><div class="armada-info"><span class="armada-plate">'+esc(a['No Polisi']||a['Kode']||'')+'</span>'+
         '<span class="armada-jenis">'+esc(a['Jenis']||'')+(active?' · Driver: '+esc(active['Driver']||'-'):'')+'</span></div>'+
-        '<span class="badge '+(a['Status']==='Tersedia'?'tersedia':'dipakai')+'">'+esc((a['Status']||'').toUpperCase())+'</span></div>';
+        '<span class="badge '+(armadaStatusOn(a, todayStr())==='Tersedia'?'tersedia':'dipakai')+'">'+esc(armadaStatusOn(a, todayStr()).toUpperCase())+'</span></div>';
     };
     const driverRow = d=>{
       const valid = hasValidPhone(d['No HP']);
